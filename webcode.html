@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arduino LED & Buzzer Scheduler</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #121212;
+      color: #fff;
+      text-align: center;
+      padding: 20px;
+      margin: 0;
+    }
+    .box {
+      background: #1e1e1e;
+      padding: 22px;
+      border-radius: 12px;
+      max-width: 400px;
+      margin: 20px auto;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+    }
+    input, select, button {
+      width: 100%;
+      padding: 12px;
+      margin: 8px 0;
+      border-radius: 8px;
+      border: none;
+      font-size: 16px;
+      box-sizing: border-box;
+    }
+    input, select { background: #2c2c2c; color: #fff; }
+    button { font-weight: bold; cursor: pointer; }
+    .btn-connect { background: #2979ff; color: #fff; }
+    .btn-disconnect { background: #ff9100; color: #000; }
+    .btn-add { background: #00c853; color: #000; }
+    .status {
+      font-size: 14px;
+      padding: 8px;
+      border-radius: 6px;
+      background: #2a2a2a;
+      margin-bottom: 12px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #2a2a2a;
+      padding: 10px 12px;
+      margin-top: 8px;
+      border-radius: 6px;
+    }
+    .del {
+      background: #ff5252;
+      color: #fff;
+      width: auto;
+      padding: 6px 12px;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>LED & Buzzer Scheduler</h2>
+    <p>Current Time: <b id="clock">--:--:--</b></p>
+
+    <div class="status" id="status">Status: Not connected</div>
+    <button id="connectBtn" class="btn-connect">Connect Arduino (USB)</button>
+
+    <hr style="border-color: #333; margin: 16px 0;" />
+
+    <form id="timerForm">
+      <input type="time" id="timeInput" required />
+      <select id="ledInput">
+        <option value="LED1">LED 1 (Pin 8)</option>
+        <option value="LED2">LED 2 (Pin 9)</option>
+        <option value="LED3">LED 3 (Pin 10)</option>
+      </select>
+      <button type="submit" class="btn-add">+ Add Schedule</button>
+    </form>
+
+    <h3>Active Timers</h3>
+    <div id="list"></div>
+  </div>
+
+  <script>
+    let port = null;
+    let writer = null;
+    const encoder = new TextEncoder();
+    const schedules = [];
+
+    const clockEl = document.getElementById("clock");
+    const statusEl = document.getElementById("status");
+    const connectBtn = document.getElementById("connectBtn");
+    const listEl = document.getElementById("list");
+
+    async function sendLine(text) {
+      if (!writer) return;
+      await writer.write(encoder.encode(text + "\n"));
+    }
+
+    connectBtn.addEventListener("click", async () => {
+      if (!("serial" in navigator)) {
+        alert("Web Serial is not supported here. Please use Google Chrome or Microsoft Edge on a laptop/desktop.");
+        return;
+      }
+
+      if (port) {
+        try {
+          if (writer) {
+            writer.releaseLock();
+            writer = null;
+          }
+          await port.close();
+        } catch (e) {}
+        port = null;
+        statusEl.textContent = "Status: Disconnected";
+        connectBtn.textContent = "Connect Arduino (USB)";
+        connectBtn.className = "btn-connect";
+        return;
+      }
+
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+        writer = port.writable.getWriter();
+
+        statusEl.textContent = "Status: Connected to Arduino (9600 baud)";
+        connectBtn.textContent = "Disconnect Arduino";
+        connectBtn.className = "btn-disconnect";
+      } catch (err) {
+        port = null;
+        writer = null;
+        statusEl.textContent = "Status: Connection failed (" + err.message + ")";
+      }
+    });
+
+    function renderList() {
+      listEl.innerHTML = "";
+      schedules.forEach((s, idx) => {
+        const row = document.createElement("div");
+        row.className = "row";
+        row.innerHTML = `
+          <span><b>${s.time}</b> &rarr; ${s.led} ${s.done ? "(Done)" : ""}</span>
+          <button class="del" onclick="removeTimer(${idx})">X</button>
+        `;
+        listEl.appendChild(row);
+      });
+    }
+
+    window.removeTimer = (idx) => {
+      schedules.splice(idx, 1);
+      renderList();
+    };
+
+    document.getElementById("timerForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const timeVal = document.getElementById("timeInput").value;
+      const ledVal = document.getElementById("ledInput").value;
+      if (!timeVal) return;
+      schedules.push({ time: timeVal, led: ledVal, done: false });
+      renderList();
+    });
+
+    // Update clock, sync LCD time, and trigger LED + buzzer every second
+    setInterval(async () => {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const ss = String(now.getSeconds()).padStart(2, "0");
+
+      const hms = `${hh}:${mm}:${ss}`;
+      const hm = `${hh}:${mm}`;
+      clockEl.textContent = hms;
+
+      if (!writer) return;
+
+      try {
+        await sendLine(`TIME:${hms}`);
+        let changed = false;
+        for (const s of schedules) {
+          if (s.time === hm && !s.done) {
+            await sendLine(s.led);
+            s.done = true;
+            changed = true;
+          }
+        }
+        if (changed) renderList();
+      } catch (err) {
+        statusEl.textContent = "Status: USB disconnected";
+        writer = null;
+        port = null;
+        connectBtn.textContent = "Connect Arduino (USB)";
+        connectBtn.className = "btn-connect";
+      }
+    }, 1000);
+  </script>
+</body>
+</html>
